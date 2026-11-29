@@ -803,22 +803,89 @@ bool Clip::Retrieve(QRhi* rhi, QRhiCommandBuffer* cb, ComposeSequenceParams* par
         desc.setDataStride(stride);
         u->uploadTexture(rgba_tex, QRhiTextureUploadDescription({QRhiTextureUploadEntry(0, 0, desc)}));
 
-        // Submit upload in a dummy pass (no rendering needed)
-        // Actually just pass it to next beginPass
-        // For now, do a minimal pass to flush the upload
-        if (fbo_rhi != nullptr) {
-          ClipRhiResources* res = static_cast<ClipRhiResources*>(fbo_rhi);
-          QColor clearColor(0, 0, 0, 0);
-          cb->beginPass(res->rt[0], clearColor, {1.0f, 0}, u);
+        if (rhi->isYUpInFramebuffer()) {
+          // OpenGL: the uploaded texture already has the orientation of the YUV path's output. Submit the upload via
+          // a dummy render pass.
+          QRhiRenderTarget* upload_target =
+              (fbo_rhi != nullptr) ? static_cast<ClipRhiResources*>(fbo_rhi)->rt[0] : params->main_target;
+          cb->beginPass(upload_target, QColor(0, 0, 0, 0), {1.0f, 0}, u);
           cb->endPass();
+          cached_rhi_tex = rgba_tex;
         } else {
-          // No FBO yet — submit via main target
-          // The upload batch will be consumed by the next beginPass in compose_sequence
-          // We can't submit it without a render target, so we need a workaround
-          // Use the params main target
-          QColor clearColor(0, 0, 0, 0);
-          cb->beginPass(params->main_target, clearColor, {1.0f, 0}, u);
+          // Vulkan/D3D/Metal: rgba_tex comes out upside down next to the YUV path's converted texture, which has the
+          // orientation everything downstream expects (effects, superimposed text, the clip's final draw). Run the
+          // same pass here, passthrough instead of yuv2rgb, so an RGBA clip is indistinguishable from a YUV one.
+          // Flipping only at the final draw also flipped what effects composited onto the clip (#83). A clip only
+          // ever takes one path, so the YUV path's target is reused.
+          if (yuv_converted_tex == nullptr) {
+            yuv_converted_tex = rhi->newTexture(QRhiTexture::RGBA8, QSize(w, h), 1, QRhiTexture::RenderTarget);
+            yuv_converted_tex->create();
+            yuv_rt = rhi->newTextureRenderTarget({yuv_converted_tex});
+            yuv_rpd = yuv_rt->newCompatibleRenderPassDescriptor();
+            yuv_rt->setRenderPassDescriptor(yuv_rpd);
+            yuv_rt->create();
+          }
+
+          QRhiBuffer* vbuf = rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, 4 * 4 * sizeof(float));
+          vbuf->create();
+          QRhiBuffer* vertUbo = rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 64);
+          vertUbo->create();
+          QRhiBuffer* fragUbo = rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 16);
+          fragUbo->create();
+
+          QRhiShaderResourceBindings* srb = rhi->newShaderResourceBindings();
+          srb->setBindings({
+              QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, vertUbo),
+              QRhiShaderResourceBinding::uniformBuffer(1, QRhiShaderResourceBinding::FragmentStage, fragUbo),
+              QRhiShaderResourceBinding::sampledTexture(2, QRhiShaderResourceBinding::FragmentStage, rgba_tex,
+                                                        params->sampler),
+          });
+          srb->create();
+
+          QRhiGraphicsPipeline* pipeline = rhi->newGraphicsPipeline();
+          pipeline->setShaderStages({{QRhiShaderStage::Vertex, params->passthroughVert},
+                                     {QRhiShaderStage::Fragment, params->passthroughFrag}});
+          QRhiVertexInputLayout inputLayout;
+          inputLayout.setBindings({{4 * sizeof(float)}});
+          inputLayout.setAttributes({
+              {0, 0, QRhiVertexInputAttribute::Float2, 0},
+              {0, 1, QRhiVertexInputAttribute::Float2, 2 * sizeof(float)},
+          });
+          pipeline->setVertexInputLayout(inputLayout);
+          pipeline->setTopology(QRhiGraphicsPipeline::TriangleStrip);
+          QRhiGraphicsPipeline::TargetBlend noBlend;
+          noBlend.enable = false;
+          pipeline->setTargetBlends({noBlend});
+          pipeline->setShaderResourceBindings(srb);
+          pipeline->setRenderPassDescriptor(yuv_rpd);
+          pipeline->create();
+
+          // Same quad and matrix as the YUV->RGB pass: same orientation on every backend
+          float blitQuad[] = {-1, -1, 0, 0, -1, 1, 0, 1, 1, -1, 1, 0, 1, 1, 1, 1};
+          QMatrix4x4 mvp = rhi->clipSpaceCorrMatrix();
+          mvp.ortho(-1, 1, -1, 1, -1, 1);
+          const float color_mult[4] = {1, 1, 1, 1};
+
+          u->updateDynamicBuffer(vbuf, 0, sizeof(blitQuad), blitQuad);
+          u->updateDynamicBuffer(vertUbo, 0, 64, mvp.constData());
+          u->updateDynamicBuffer(fragUbo, 0, 16, color_mult);
+
+          cb->beginPass(yuv_rt, QColor(0, 0, 0, 0), {1.0f, 0}, u);
+          cb->setGraphicsPipeline(pipeline);
+          cb->setViewport({0, 0, float(w), float(h)});
+          cb->setShaderResources(srb);
+          const QRhiCommandBuffer::VertexInput vbufBinding(vbuf, 0);
+          cb->setVertexInput(0, 1, &vbufBinding);
+          cb->draw(4);
           cb->endPass();
+
+          params->transientResources.append(pipeline);
+          params->transientResources.append(srb);
+          params->transientResources.append(vbuf);
+          params->transientResources.append(vertUbo);
+          params->transientResources.append(fragUbo);
+
+          cached_rhi_tex = yuv_converted_tex;
         }
 
         if (data_buffer_1 != frame->data[0]) {
@@ -826,7 +893,6 @@ bool Clip::Retrieve(QRhi* rhi, QRhiCommandBuffer* cb, ComposeSequenceParams* par
           delete[] data_buffer_2;
         }
 
-        cached_rhi_tex = rgba_tex;
         ret = true;
       }
     } else {

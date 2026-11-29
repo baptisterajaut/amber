@@ -882,16 +882,6 @@ static void composite_video_clip(Clip* c, long playhead, Sequence* s, ComposeSeq
     back_rpd = params.backend_rpd;
   }
 
-  // The RGBA path has one fewer render pass than YUV (no YUV->RGB shader pass).
-  // On non-OpenGL backends, each offscreen pass flips the image (either via
-  // clipSpaceCorrMatrix on Vulkan, or inherent framebuffer convention on Metal/D3D).
-  // The missing pass leaves the RGBA path with an odd flip count — compensate here.
-  // isYUpInFramebuffer() is true only on OpenGL where no compensation is needed.
-  if (!params.rhi->isYUpInFramebuffer() && c->rgba_tex != nullptr && c->cached_rhi_tex == c->rgba_tex) {
-    std::swap(coords.textureTopLeftY, coords.textureBottomLeftY);
-    std::swap(coords.textureTopRightY, coords.textureBottomRightY);
-  }
-
   // Render clip into back buffer with clip_mvp transform
   // The last enabled clip-shader effect draws the clip instead of the passthrough pair.
   // CBA: only one applies; stacking two Corner Pins would need their homographies composed.
