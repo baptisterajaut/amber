@@ -183,7 +183,7 @@ class Clip {
   // Render thread only, except Close(), which frees them under the cacher queue lock that Retrieve() holds.
   QByteArray upload_staging[3];
 
-  // RGBA texture (CPU path)
+  // RGBA texture (CPU path). Off OpenGL it is converted into yuv_converted_tex, the clip's texture on both paths
   QRhiTexture* rgba_tex{nullptr};
 
   long texture_frame{-1};
@@ -243,12 +243,15 @@ class Clip {
   /**
    * @brief CPU RGBA path: apply ImageFlag effects on CPU and upload result to rgba_tex.
    *
-   * Allocates rgba_tex lazily, runs all enabled ImageFlag effects on the frame data,
-   * then uploads via a dummy render pass. Sets cached_rhi_tex.
+   * Allocates rgba_tex lazily, runs all enabled ImageFlag effects on the frame data, then uploads it. Off OpenGL, a
+   * passthrough pass converts it into yuv_converted_tex with the YUV path's orientation (#83). Sets cached_rhi_tex.
    *
    * @return true on success
    */
   bool retrieveCpuRgbaPath(QRhi* rhi, QRhiCommandBuffer* cb, ComposeSequenceParams* params, AVFrame* frame);
+
+  // Lazily create yuv_converted_tex and its render target (the conversion pass target of both decode paths)
+  void ensureConvertedTarget(QRhi* rhi, int w, int h);
 };
 
 #endif  // CLIP_H

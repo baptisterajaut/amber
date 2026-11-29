@@ -245,6 +245,9 @@ class TestEffectsGpu : public QObject {
   // Phase 4 — YUV decode regression.
   void yuvDecodeRoundtrip();
   void yuvDecodeNV12();
+  void superimposeOnFootageKeepsOrientation_data();
+  void superimposeOnFootageKeepsOrientation();
+  void alphaMaskOnImageKeepsOrientation();
 
  private:
   std::unique_ptr<TestRenderHarness> h_;
@@ -4797,6 +4800,65 @@ void TestEffectsGpu::shadertoyBrokenIsNoOp() {
   QVERIFY(!reference.isEmpty() && !pixels.isEmpty());
   QVERIFY(buffers_within(reference, pixels, 0));
   QVERIFY2(broken->shaderError().contains(QLatin1String(":3:")), qPrintable(broken->shaderError()));
+}
+
+// #83: a superimpose effect (Text, Progress Bar...) on an image clip came out upside down on Vulkan/D3D/Metal.
+// Footage top half red, bottom half blue; a 100 % progress bar at the top must land on the red half.
+void TestEffectsGpu::superimposeOnFootageKeepsOrientation_data() {
+  QTest::addColumn<QString>("file");
+  QTest::newRow("png (rgba path)") << "split.png";
+  QTest::newRow("jpeg") << "split.jpg";
+}
+
+void TestEffectsGpu::superimposeOnFootageKeepsOrientation() {
+  QFETCH(QString, file);
+  QTemporaryDir dir;
+  QImage img(64, 64, QImage::Format_RGB888);
+  for (int y = 0; y < 64; y++) {
+    for (int x = 0; x < 64; x++) img.setPixelColor(x, y, y < 32 ? QColor(255, 0, 0) : QColor(0, 0, 255));
+  }
+  const QString path = dir.filePath(file);
+  QVERIFY(img.save(path, nullptr, 100));
+
+  auto seq = h_->make_sequence(64, 64, 30.0);
+  Media* m = h_->import_video_media(path, 64, 64, 30.0);
+  Clip* c = h_->add_video_clip(seq.get(), 0, 30, m);
+
+  // Footage alone: red on top
+  QByteArray plain = h_->render_frame(seq.get(), 0);
+  QVERIFY(!plain.isEmpty());
+  h_->assert_pixel(plain, 64, 32, 4, QColor(255, 0, 0, 255), 12);
+  h_->assert_pixel(plain, 64, 32, 60, QColor(0, 0, 255, 255), 12);
+
+  EffectPtr bar = h_->attach_effect(c, Effect::GetInternalMeta(EFFECT_INTERNAL_PROGRESSBAR, EFFECT_TYPE_EFFECT));
+  h_->set_field_combo(bar.get(), 0, 0, 1);  // Manual
+  h_->set_field_double(bar.get(), 1, 0, 100.0);
+  h_->set_field_combo(bar.get(), 2, 0, 1);      // Top
+  h_->set_field_double(bar.get(), 3, 0, 25.0);  // rows 0..15
+  QByteArray pixels = h_->render_frame(seq.get(), 0);
+  QVERIFY(!pixels.isEmpty());
+  h_->assert_pixel(pixels, 64, 32, 4, QColor(255, 255, 255, 255), 12);  // bar over the top rows
+  h_->assert_pixel(pixels, 64, 32, 24, QColor(255, 0, 0, 255), 12);     // footage still red on top
+  h_->assert_pixel(pixels, 64, 32, 60, QColor(0, 0, 255, 255), 12);     // and blue below, no bar
+}
+
+// #83, shader side: an Alpha Mask keeping its top half kept the image's bottom half on Vulkan/D3D/Metal
+void TestEffectsGpu::alphaMaskOnImageKeepsOrientation() {
+  QTemporaryDir dir;
+  QImage img(64, 64, QImage::Format_RGB888);
+  img.fill(QColor(255, 0, 0));
+  const QString path = dir.filePath("red.png");
+  QVERIFY(img.save(path));
+  const QString mask = save_mask(dir, "m.png", split_mask(32, 32, QColor(255, 255, 255, 255), QColor(0, 0, 0, 0)));
+  QVERIFY(!mask.isEmpty());
+  auto seq = h_->make_sequence(64, 64, 30.0);
+  Clip* c = h_->add_video_clip(seq.get(), 0, 30, h_->import_video_media(path, 64, 64, 30.0));
+  EffectPtr fx = h_->attach_xml_shader(c, "Alpha Mask");
+  h_->set_field_string(fx.get(), 0, 0, mask);
+  QByteArray pixels = h_->render_frame(seq.get(), 0);
+  QVERIFY(!pixels.isEmpty());
+  h_->assert_pixel(pixels, 64, 32, 4, QColor(255, 0, 0, 255));
+  h_->assert_pixel(pixels, 64, 32, 60, QColor(0, 0, 0, 0));
 }
 
 int main(int argc, char* argv[]) {

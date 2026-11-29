@@ -840,12 +840,6 @@ static void render_and_blend_clip(Clip* c, ComposeSequenceParams& params, QRhiTe
     back_rpd = params.backend_rpd;
   }
 
-  // RGBA path flip compensation (see comment in original)
-  if (!params.rhi->isYUpInFramebuffer() && c->rgba_tex != nullptr && c->cached_rhi_tex == c->rgba_tex) {
-    std::swap(coords.textureTopLeftY, coords.textureBottomLeftY);
-    std::swap(coords.textureTopRightY, coords.textureBottomRightY);
-  }
-
   // The last enabled clip-shader effect draws the clip instead of the passthrough pair.
   // CBA: only one applies; stacking two Corner Pins would need their homographies composed.
   // Same for Drop Shadow (one per clip); like clip shaders it's GPU work the low-end "shaders off" mode drops.
