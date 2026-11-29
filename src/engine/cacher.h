@@ -881,6 +881,13 @@ class Cacher : public QThread {
   void openWorkerTryHwAccel();
 
   /**
+   * @brief Reopen the decoder in software and hand it the packet in pkt, after the hardware decoder refused it.
+   *
+   * Only before the clip's first frame; false when there is nothing to fall back from or to retry.
+   */
+  bool retryPacketInSoftware();
+
+  /**
    * @brief Build the atempo filter chain for pitch-preserving speed adjustment.
    *
    * Creates one or more atempo filter nodes between last_filter and the next stage.

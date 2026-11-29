@@ -486,6 +486,34 @@ static int transferHwFrameToSoftware(AVFrame* f) {
   return 0;
 }
 
+// A driver can open a stream and then refuse to decode it (radeonsi: MJPEG 4:4:4, "Unsupported sampling factor"), which
+// left the clip black. Only before the first frame: the filter graph locks its input to the first frame's layout (NV12
+// from the transfer) and would misread software frames, buffersrc never renegotiates.
+bool Cacher::retryPacketInSoftware() {
+  // av_read_frame leaves pkt blank on a read error: then it isn't the decoder's fault and there is nothing to retry
+  if (hw_device_ctx == nullptr || buffersrc_params_set_ || pkt == nullptr || pkt->size <= 0) return false;
+
+  AVCodecContext* sw_ctx = avcodec_alloc_context3(codec);
+  if (sw_ctx == nullptr) return false;
+  avcodec_parameters_to_context(sw_ctx, stream->codecpar);
+  AVDictionary* sw_opts = nullptr;
+  av_dict_set(&sw_opts, "threads", "auto", 0);
+  const int open_ret = avcodec_open2(sw_ctx, codec, &sw_opts);
+  av_dict_free(&sw_opts);
+  if (open_ret < 0) {
+    avcodec_free_context(&sw_ctx);
+    return false;
+  }
+
+  qWarning() << "Hardware decoder refused" << clip->name() << "- falling back to software decoding";
+  avcodec_free_context(&codecCtx);
+  codecCtx = sw_ctx;
+  av_buffer_unref(&hw_device_ctx);
+  // CBA: retries only the last packet; a hardware decoder that fails after taking several (frame threads) loses the
+  // earlier ones, which for a first frame is at worst a few grey frames until the next keyframe
+  return avcodec_send_packet(codecCtx, pkt) >= 0;
+}
+
 // ---------------------------------------------------------------------------
 // RetrieveFrameFromDecoder
 // ---------------------------------------------------------------------------
@@ -500,10 +528,15 @@ int Cacher::RetrieveFrameFromDecoder(AVFrame* f) {
   av_frame_unref(f);
   while ((receive_ret = avcodec_receive_frame(codecCtx, f)) == AVERROR(EAGAIN)) {
     int feed_ret = feedNextPacketToDecoder(formatCtx, codecCtx, pkt, clip);
-    if (feed_ret < 0 && feed_ret != AVERROR_EOF) {
+    if (feed_ret < 0 && feed_ret != AVERROR_EOF && !retryPacketInSoftware()) {
       return feed_ret;
     }
     // AVERROR_EOF from feed means flush packet was sent — keep draining
+  }
+
+  // The packet that just failed is still in pkt. Recurses once at most: the retry drops the hardware decoder.
+  if (receive_ret < 0 && receive_ret != AVERROR_EOF && retryPacketInSoftware()) {
+    return RetrieveFrameFromDecoder(f);
   }
 
   if (receive_ret < 0) {
