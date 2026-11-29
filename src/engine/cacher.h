@@ -692,6 +692,13 @@ class Cacher : public QThread {
   int RetrieveFrameFromDecoder(AVFrame* f);
 
   /**
+   * @brief Reopen the decoder in software and hand it the packet in pkt, after the hardware decoder refused it.
+   *
+   * Only before the clip's first frame; false when there is nothing to fall back from or to retry.
+   */
+  bool retryPacketInSoftware();
+
+  /**
    * @brief Retrieve frame from decoder and run it through filter stack
    *
    * Retrieves the next decoded frame and runs it through the AVFilter stack to create an RGBA frame compatible with
