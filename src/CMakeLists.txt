@@ -56,6 +56,9 @@ endif()
 
 if(UNIX AND NOT APPLE AND NOT AMBER_TARGET_WINDOWS)
   find_package(X11 REQUIRED)
+  # Optional: lets main.cpp ask a Wayland compositor whether it draws window decorations (#85)
+  find_path(WAYLAND_CLIENT_INCLUDE_DIR wayland-client.h)
+  find_library(WAYLAND_CLIENT_LIBRARY wayland-client)
 endif()
 
 find_package(Qt6 REQUIRED
@@ -630,6 +633,14 @@ target_link_libraries(${OLIVE_TARGET}
 
 if(AMBER_TARGET_WINDOWS AND OPENCOLORIO_FOUND)
   target_link_libraries(${OLIVE_TARGET} PRIVATE OpenColorIO)
+endif()
+
+if(WAYLAND_CLIENT_INCLUDE_DIR AND WAYLAND_CLIENT_LIBRARY)
+  target_include_directories(${OLIVE_TARGET} PRIVATE ${WAYLAND_CLIENT_INCLUDE_DIR})
+  target_link_libraries(${OLIVE_TARGET} PRIVATE ${WAYLAND_CLIENT_LIBRARY})
+  target_compile_definitions(${OLIVE_TARGET} PRIVATE AMBER_HAS_WAYLAND_CLIENT=1)
+elseif(UNIX AND NOT APPLE AND NOT AMBER_TARGET_WINDOWS)
+  message(STATUS "wayland-client not found: no Wayland window decoration check (#85)")
 endif()
 
 if(DOXYGEN_FOUND AND BUILD_DOXYGEN)

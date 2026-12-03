@@ -178,6 +178,8 @@ void LabelSlider::mousePressEvent(QMouseEvent *ev) {
       drag_start = true;
       drag_start_x = cursor().pos().x();
       drag_start_y = cursor().pos().y();
+      drag_last_x = drag_start_x;
+      drag_last_y = drag_start_y;
     }
 
     emit clicked();
@@ -199,8 +201,10 @@ void LabelSlider::mouseMoveEvent(QMouseEvent* event) {
     // while the mouse is down, this helps prevent accidental drags
     drag_proc = true;
 
-    // get amount cursor moved by
-    double diff = (cursor().pos().x()-drag_start_x) + (drag_start_y-cursor().pos().y());
+    // get amount cursor moved by since the last event (not since the drag start: on Wayland the cursor isn't warped
+    // back below, so a delta from the start would add up the whole drag again each event)
+    const QPoint pos = QCursor::pos();
+    double diff = (pos.x() - drag_last_x) + (drag_last_y - pos.y());
 
     // ctrl + drag drags in smaller increments
     if (event->modifiers() & Qt::ControlModifier) diff *= 0.01;
@@ -229,8 +233,18 @@ void LabelSlider::mouseMoveEvent(QMouseEvent* event) {
     SetValue(new_value);
     emit valueChanged(internal_value);
 
-    // keep the cursor in the same location while dragging
-    cursor().setPos(drag_start_x, drag_start_y);
+    // keep the cursor in the same location while dragging, so it never runs into a screen edge.
+    // CBA: not on Wayland: the warp needs pointer-warp v1 (Cinnamon, GNOME lack it) and QCursor::pos() only catches up
+    // with it at the next pointer event, so neither the warp nor a read-back can be trusted there. The hidden cursor
+    // moves on instead, a drag stops at the screen edge; a locked/relative pointer would lift that.
+    if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) {
+      drag_last_x = pos.x();
+      drag_last_y = pos.y();
+    } else {
+      QCursor::setPos(drag_start_x, drag_start_y);
+      drag_last_x = drag_start_x;
+      drag_last_y = drag_start_y;
+    }
   }
 }
 

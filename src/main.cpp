@@ -33,6 +33,13 @@
 #define AMBER_HAS_VULKAN 1
 #endif
 
+#if defined(AMBER_HAS_VULKAN) && defined(AMBER_HAS_WAYLAND_CLIENT) && QT_CONFIG(wayland)
+#define AMBER_CHECK_WAYLAND_DECORATIONS 1
+#include <wayland-client.h>
+#include <QGuiApplication>
+#include <cstring>
+#endif
+
 #include "global/debug.h"
 #include "global/config.h"
 #include "global/global.h"
@@ -124,6 +131,39 @@ static RhiBackend parseRhiBackend(const char* name) {
   printf("[WARNING] Unknown RHI backend '%s', using auto\n", name);
   return RhiBackend::Auto;
 }
+
+#if AMBER_CHECK_WAYLAND_DECORATIONS
+// Qt draws no client-side decorations on a Vulkan window (qwaylandwindow.cpp: "client side decorations do not work
+// with Vulkan backend"), and the viewer's QRhiWidget makes the main window one. So on a compositor that doesn't
+// draw them either (no zxdg_decoration_manager_v1: GNOME, Cinnamon, Weston), the main window has no title bar (#85).
+// Returns false only when connected to Wayland and the compositor lacks the protocol.
+static bool wayland_compositor_draws_decorations() {
+  auto* wl_app = qApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+  wl_display* display = wl_app ? wl_app->display() : nullptr;
+  if (display == nullptr) return true;  // not on Wayland (X11, XWayland)
+
+  // A private queue, so the roundtrip below dispatches only our registry events, not Qt's
+  wl_event_queue* queue = wl_display_create_queue(display);
+  auto* wrapper = static_cast<wl_display*>(wl_proxy_create_wrapper(display));
+  wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(wrapper), queue);
+  wl_registry* registry = wl_display_get_registry(wrapper);
+
+  bool found = false;
+  static const wl_registry_listener listener = {
+      [](void* data, wl_registry*, uint32_t, const char* interface, uint32_t) {
+        if (std::strcmp(interface, "zxdg_decoration_manager_v1") == 0) *static_cast<bool*>(data) = true;
+      },
+      [](void*, wl_registry*, uint32_t) {},
+  };
+  wl_registry_add_listener(registry, &listener, &found);
+  wl_display_roundtrip_queue(display, queue);
+
+  wl_registry_destroy(registry);
+  wl_proxy_wrapper_destroy(wrapper);
+  wl_event_queue_destroy(queue);
+  return found;
+}
+#endif
 
 int main(int argc, char *argv[]) {
   amber::Global = std::unique_ptr<OliveGlobal>(new OliveGlobal);
@@ -308,6 +348,13 @@ int main(int argc, char *argv[]) {
 #endif
   }
 
+#if AMBER_CHECK_WAYLAND_DECORATIONS
+  if (amber::CurrentRuntimeConfig.rhi_backend == RhiBackend::Vulkan && !wayland_compositor_draws_decorations()) {
+    qWarning() << "Vulkan backend chosen explicitly: this Wayland compositor doesn't draw window decorations and Qt "
+                  "can't draw them on a Vulkan window, the main window will have no title bar";
+  }
+#endif
+
   // Resolve Auto to platform-specific default
   if (amber::CurrentRuntimeConfig.rhi_backend == RhiBackend::Auto) {
 #if defined(Q_OS_MACOS) || defined(Q_OS_IOS)
@@ -318,6 +365,13 @@ int main(int argc, char *argv[]) {
     amber::CurrentRuntimeConfig.rhi_backend =
         (amber::CurrentRuntimeConfig.vulkan_instance != nullptr && !amber::CurrentRuntimeConfig.vulkan_is_software)
             ? RhiBackend::Vulkan : RhiBackend::OpenGL;
+#if AMBER_CHECK_WAYLAND_DECORATIONS
+    if (amber::CurrentRuntimeConfig.rhi_backend == RhiBackend::Vulkan && !wayland_compositor_draws_decorations()) {
+      qInfo() << "Wayland compositor without server-side decorations, preferring OpenGL so the main window keeps its "
+                 "title bar";
+      amber::CurrentRuntimeConfig.rhi_backend = RhiBackend::OpenGL;
+    }
+#endif
 #endif
   }
 

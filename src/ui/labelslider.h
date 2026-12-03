@@ -173,6 +173,8 @@ private:
   bool drag_proc;
   int drag_start_x;
   int drag_start_y;
+  int drag_last_x;
+  int drag_last_y;
 
   bool set;
 

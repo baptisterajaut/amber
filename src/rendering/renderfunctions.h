@@ -36,10 +36,11 @@
 // accumulating composites via srcover. rt_clear[j] are non-preserve
 // (LoadOp::Clear) aliases wrapping the same tex[j] — needed because a
 // beginPass(clearColor) on a PreserveColorContents target is a no-op.
-// rt_clear entries are only allocated for nested-sequence clips (count==3),
-// where rt[0] is the nested accumulator and rt[1] is the per-inner-clip
-// scratch back-buffer — both need to be explicitly cleared between uses
-// to prevent transparency leaks (closes #24).
+// rt_clear[0..1] exist for every clip: shader effect passes render into them
+// so discarded pixels come out transparent (#86). Nested-sequence clips
+// (count==3) also clear rt[0] (the nested accumulator) and rt[1] (the
+// per-inner-clip scratch back-buffer) through them between uses, to prevent
+// transparency leaks (closes #24).
 struct ClipRhiResources {
   QRhiTexture* tex[3] = {};
   QRhiTextureRenderTarget* rt[3] = {};

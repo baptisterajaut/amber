@@ -29,6 +29,7 @@ RUN apt-get update && apt-get install -y \
     libswscale-dev libswresample-dev libavfilter-dev \
     frei0r-plugins-dev \
     libvulkan-dev \
+    libwayland-dev \
     curl file libfuse2 \
     && rm -rf /var/lib/apt/lists/*
 
