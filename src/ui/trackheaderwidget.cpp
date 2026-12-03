@@ -2,6 +2,7 @@
 
 #include <QContextMenuEvent>
 #include <QCursor>
+#include <QGuiApplication>
 #include <QHelpEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -617,10 +618,15 @@ void TrackHeaderWidget::mouseMoveEvent(QMouseEvent* event) {
       setCursor(Qt::BlankCursor);
     }
     apply_drag_value();
-    // as LabelSlider, the hidden cursor goes back to where the drag started so it never runs into a screen edge.
-    // Where warping isn't allowed (Wayland) it just moves on, and the delta from its last position still holds.
-    QCursor::setPos(drag_start_global_);
-    drag_last_global_ = QCursor::pos();
+    // as LabelSlider, the hidden cursor goes back to where the drag started so it never runs into a screen edge, except
+    // on Wayland where it just moves on (the warp may be refused, and QCursor::pos() lags behind an accepted one until
+    // the next pointer event, so reading it back would cancel this step)
+    if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) {
+      drag_last_global_ = global;
+    } else {
+      QCursor::setPos(drag_start_global_);
+      drag_last_global_ = drag_start_global_;
+    }
     return;
   }
 

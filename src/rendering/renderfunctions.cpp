@@ -304,20 +304,19 @@ static ClipRhiResources* get_or_create_clip_resources(Clip* c, QRhi* rhi, int wi
       res->rt[j]->setRenderPassDescriptor(res->rpd);
       res->rt[j]->create();
     }
-    // Non-preserve aliases so beginPass(clearColor) actually clears — required for
-    // nested sequences where rt[0] is the accumulator (cleared once per frame) and
-    // rt[1] is the inner-clip scratch back-buffer (cleared before each inner clip).
-    // Without these, PreserveColorContents causes previous data to leak through the
-    // transparent regions of nested sequence composites (#24).
-    if (is_nested_seq) {
-      for (int j = 0; j < 2; j++) {
-        res->rt_clear[j] = rhi->newTextureRenderTarget({res->tex[j]});
-        if (j == 0) {
-          res->clear_rpd = res->rt_clear[j]->newCompatibleRenderPassDescriptor();
-        }
-        res->rt_clear[j]->setRenderPassDescriptor(res->clear_rpd);
-        res->rt_clear[j]->create();
+    // Non-preserve aliases so beginPass(clearColor) actually clears:
+    // - shader effect passes write into them, so a pixel the shader discards comes out transparent instead of
+    //   keeping the previous frame's content there (#86, Bulge/Sphere edges);
+    // - nested sequences, where rt[0] is the accumulator (cleared once per frame) and rt[1] is the inner-clip
+    //   scratch back-buffer (cleared before each inner clip), or previous data leaks through the transparent
+    //   regions of nested sequence composites (#24).
+    for (int j = 0; j < 2; j++) {
+      res->rt_clear[j] = rhi->newTextureRenderTarget({res->tex[j]});
+      if (j == 0) {
+        res->clear_rpd = res->rt_clear[j]->newCompatibleRenderPassDescriptor();
       }
+      res->rt_clear[j]->setRenderPassDescriptor(res->clear_rpd);
+      res->rt_clear[j]->create();
     }
     c->fbo_rhi = res;
   }
@@ -455,8 +454,10 @@ static void process_effect(Clip* c, Effect* e, double timecode, GLTextureCoords&
       uboData.resize(qMax(e->fragUboSize(), e->vertUboSize()));
       uboData.fill(0);
       e->process_shader(timecode, coords, i, uboData, res->tex[0]->pixelSize(), render_scale);
-      rhi_blit(params, res->rt[fbo_switcher], res->rpd, composite_texture, e->vertexShader(), e->fragmentShader(),
-               blitMvp, uboData, qMax(e->fragUboSize(), e->vertUboSize()), extraTexture ? 2 : 1, extraTexture, nullptr,
+      // The cleared alias: the pass overwrites the target (no blending) except where the shader discards
+      rhi_blit(params, res->rt_clear[fbo_switcher], res->clear_rpd, composite_texture, e->vertexShader(),
+               e->fragmentShader(), blitMvp, uboData, qMax(e->fragUboSize(), e->vertUboSize()), extraTexture ? 2 : 1,
+               extraTexture, nullptr,
                /*skipClipSpaceCorr=*/true);
       composite_texture = res->tex[fbo_switcher];
       fbo_switcher = !fbo_switcher;
